@@ -90,9 +90,13 @@ export interface DatabaseSchema {
 const DB_PATH = path.join(process.cwd(), 'data', 'eduvoice_db.json');
 
 function ensureDirectoryExists(filePath: string) {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  try {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } catch {
+    // Ignore directory creation failure on read-only serverless environments
   }
 }
 
@@ -174,27 +178,42 @@ function getInitialDatabase(): DatabaseSchema {
   };
 }
 
+let memoryDbCache: DatabaseSchema | null = null;
+
 export function readDb(): DatabaseSchema {
-  ensureDirectoryExists(DB_PATH);
-  if (!fs.existsSync(DB_PATH)) {
-    const initial = getInitialDatabase();
-    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
-    return initial;
+  if (memoryDbCache) {
+    return memoryDbCache;
   }
 
   try {
-    const raw = fs.readFileSync(DB_PATH, 'utf-8');
-    return JSON.parse(raw);
+    ensureDirectoryExists(DB_PATH);
+    if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, 'utf-8');
+      memoryDbCache = JSON.parse(raw);
+      return memoryDbCache!;
+    }
   } catch {
-    const initial = getInitialDatabase();
-    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
-    return initial;
+    // Fallback if filesystem is read-only
   }
+
+  const initial = getInitialDatabase();
+  memoryDbCache = initial;
+  try {
+    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
+  } catch {
+    // Ignore write failure on read-only serverless environments (Vercel)
+  }
+  return memoryDbCache;
 }
 
 export function writeDb(data: DatabaseSchema): void {
-  ensureDirectoryExists(DB_PATH);
-  fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+  memoryDbCache = data;
+  try {
+    ensureDirectoryExists(DB_PATH);
+    fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+  } catch {
+    // Silently catch write failure on read-only serverless environments
+  }
 }
 
 export function reindexAllDocuments(db: DatabaseSchema): DatabaseSchema {
